@@ -7,6 +7,11 @@ minor versions can still change behaviour.
 
 ## [Unreleased]
 
+- **Opt-in Grok brain (xAI API).** Set `brain.provider: grok` and `XAI_API_KEY`
+  to think with Grok instead of a Claude or ChatGPT subscription. Calls are
+  text only (no tools), conversations are not stored on xAI, and a blank
+  model uses `grok-4.7`. Claude stays the default. See docs/grok.md.
+
 ## [0.5.0] - 2026-11-24
 
 **Your sales team, inside your agent.** Sellbird now lives where you already

@@ -1879,19 +1879,24 @@ async function loadLogs() {
 
 // Calls today per subscription — each labelled with the provider it ran on.
 function brainCallChips(data) {
+  const names = {claude: 'Claude', codex: 'Codex', grok: 'Grok'};
+  const nameOf = (provider) => Object.prototype.hasOwnProperty.call(names, provider) ? names[provider] : 'Brain';
   const chip = (label, n) => '<span class="chip">' + label + ' calls today <b>' + escHtml(String(n || 0)) + '</b></span>';
-  const codex = data.codex_calls_today || 0;
+  const counts = {
+    claude: data.claude_calls_today || 0,
+    codex: data.codex_calls_today || 0,
+    grok: data.grok_calls_today || 0,
+  };
   const st = data.brain_status || {};
   // A paused brain must not look healthy: say so, and why.
   const paused = st.status === 'paused'
     ? '<span class="chip" title="' + escHtml(st.reason || '') + '">' +
-      escHtml(st.provider === 'codex' ? 'Codex' : 'Brain') + ' <b>paused</b>: ' +
+      escHtml(nameOf(st.provider)) + ' <b>paused</b>: ' +
       escHtml((st.reason || '').slice(0, 120)) + '</span>'
     : '';
-  if (data.brain_provider === 'codex') {
-    return paused + chip('Codex', codex) + (data.claude_calls_today ? chip('Claude', data.claude_calls_today) : '');
-  }
-  return paused + chip('Claude', data.claude_calls_today) + (codex ? chip('Codex', codex) : '');
+  const active = data.brain_provider || 'claude';
+  const order = [active, 'claude', 'codex', 'grok'].filter((p, i, all) => all.indexOf(p) === i);
+  return paused + order.filter(p => p === active || counts[p]).map(p => chip(nameOf(p), counts[p])).join('');
 }
 
 function fmtTokens(n) {
@@ -1919,6 +1924,12 @@ function emailTag(p) {
 function quotaCardHtml(data) {
   const provider = data && data.quota_provider;
   if (!provider) return '';
+  if (provider === 'grok') {
+    return '<h2>Grok (xAI API)</h2>' +
+      '<p class="muted">Grok is billed per token on your xAI account. Sellbird does not read that bill. ' +
+      'It counts its own calls and stops for the day at the call cap ' +
+      '(usage.max_daily_claude_percent of 200).</p>';
+  }
   const title = provider === 'codex' ? 'Codex (ChatGPT plan) Quota' : 'Claude Subscription Quota';
   let html = '<h2>' + escHtml(title) + '</h2>';
   if (!data.quota || !Object.keys(data.quota).length) {
@@ -1953,6 +1964,12 @@ async function loadUsage() {
   const qHtml = quotaCardHtml(data);
   quotaEl.innerHTML = qHtml;
   quotaEl.style.display = qHtml ? 'block' : 'none';
+  const usageIntro = document.getElementById('usage-intro');
+  if (usageIntro) {
+    usageIntro.textContent = data.provider === 'grok'
+      ? 'Grok calls on your xAI account: calls and tokens. xAI bills per token on its own console; this page does not show the dollar charge.'
+      : 'Model usage on your subscription (Claude or Codex): calls and tokens by provider, agent and task. Subscription plans aren\'t billed per token, so there are no dollar costs here.';
+  }
 
   // Totals cards — usage-first (calls is the headline; tokens as chips).
   // No dollars: on a subscription plan usage isn't billed per token.
@@ -2009,8 +2026,9 @@ async function loadUsage() {
 
   const anyRows = (data.by_agent || []).length || (data.by_task || []).length;
   if (!anyRows) {
+    const who = data.provider === 'grok' ? 'Grok' : 'Claude or Codex';
     tablesEl.innerHTML = emptyState(icon('usage'), 'No usage recorded yet',
-      'Once Sellbird starts making model calls (Claude or Codex), every one is logged here with exact calls and tokens by provider, agent and task.');
+      'Once Sellbird starts making model calls (' + who + '), every one is logged here with exact calls and tokens by provider, agent and task.');
   } else {
     const providers = data.by_provider || [];
     const showProviders = providers.length > 1 || (providers.length === 1 && providers[0].provider !== 'claude');

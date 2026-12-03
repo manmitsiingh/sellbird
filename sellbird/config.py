@@ -696,7 +696,7 @@ class UsageConfig(BaseModel):
         return v
 
 
-BRAIN_PROVIDERS = ("claude", "codex")
+BRAIN_PROVIDERS = ("claude", "codex", "grok")
 CODEX_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 
 # Model names are passed to a CLI, so they must look like a model name and
@@ -708,7 +708,8 @@ class BrainConfig(BaseModel):
     """Which subscription Sellbird thinks with.
 
     ``claude`` (default) runs Claude Code headless on your Claude plan.
-    ``codex`` runs Codex on your ChatGPT plan. There is never an automatic
+    ``codex`` runs Codex on your ChatGPT plan. ``grok`` calls xAI's API
+    (``XAI_API_KEY``) and is billed per token. There is never an automatic
     fallback between them, and an explicit ``model`` only affects Sellbird —
     your own Claude Code / Codex settings are never read or changed.
     """

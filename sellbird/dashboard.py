@@ -1292,11 +1292,12 @@ async def get_stats():
         # get_usage_today use date.today()); SQLite's date('now') is UTC and
         # can select a different day's counts on either side of UTC midnight.
         usage = await query_db(
-            "SELECT claude_calls, codex_calls FROM usage_log WHERE date = ?",
+            "SELECT claude_calls, codex_calls, grok_calls FROM usage_log WHERE date = ?",
             (date.today().isoformat(),),
         )
         usage_today = (usage[0]["claude_calls"] or 0) if usage else 0
         codex_today = (usage[0]["codex_calls"] or 0) if usage else 0
+        grok_today = (usage[0]["grok_calls"] or 0) if usage else 0
 
         return {
             "prospects": {"total": prospect_total, "by_status": prospect_map},
@@ -1306,6 +1307,7 @@ async def get_stats():
             "actions_total": action_count,
             "claude_calls_today": usage_today,
             "codex_calls_today": codex_today,
+            "grok_calls_today": grok_today,
             "brain_provider": _active_provider(),
             "brain_status": await _brain_status(),
         }
@@ -1399,20 +1401,31 @@ async def get_usage():
     brain = _active_brain()
     provider = brain.provider if brain else ""
     quota = None
-    try:
-        client = _quota_client_for(provider, brain.model if brain else "")
-        if client is not None:
-            quota = await client.get_utilization()
-    except Exception as e:
-        logger.debug("Quota lookup failed: %s", e)
+    # Grok has no subscription window to read. Don't call the Claude gauge.
+    if provider != "grok":
+        try:
+            client = _quota_client_for(provider, brain.model if brain else "")
+            if client is not None:
+                quota = await client.get_utilization()
+        except Exception as e:
+            logger.debug("Quota lookup failed: %s", e)
+
+    if provider == "grok":
+        quota_status = "api"
+    elif provider:
+        quota_status = "available" if quota else "unavailable"
+    else:
+        quota_status = ""
 
     return {
         "provider": provider,
         "quota": quota,
         # Whose quota this is, even when it couldn't be read, so the UI shows
         # "unavailable" for the active provider instead of hiding the gauge.
+        # "api" means Grok: billed per token, and this screen does not show dollars.
         "quota_provider": provider,
-        "quota_status": ("available" if quota else "unavailable") if provider else "",
+        "quota_status": quota_status,
+        "billing": "api" if provider == "grok" else "subscription",
         "by_provider": by_provider,
         "totals": totals,
         "by_day": by_day,
@@ -2133,7 +2146,8 @@ def _agent_name() -> str:
     from sellbird.config import load_config
     try:
         cfg = load_config(str(_resolve_config_file()))
-        return {"claude": "Claude", "codex": "Codex"}.get(cfg.brain.provider, "Your agent")
+        return {"claude": "Claude", "codex": "Codex", "grok": "Grok"}.get(
+            cfg.brain.provider, "Your agent")
     except Exception:
         return "Your agent"
 
@@ -4165,7 +4179,8 @@ async def get_today():
         # Ordered by how much it blocks Sellbird from doing anything at all.
         brain = await _brain_status()
         if brain.get("status") == "paused":
-            who = "Codex" if brain.get("provider") == "codex" else "Sellbird's model"
+            who = {"codex": "Codex", "grok": "Grok"}.get(
+                brain.get("provider"), "Sellbird's model")
             items.append({
                 "key": "brain-paused", "tone": "bad",
                 "title": f"{who} is paused, so Sellbird is waiting",
