@@ -31,6 +31,12 @@ class Prospect(BaseModel):
     department: str = ""
     source: str = ""           # how we found them
     source_url: str = ""       # where we found the info
+    # CASL: where and when this exact address was published, and why it
+    # may (conspicuous_publication) or may not be used for cold email.
+    email_found_url: str = ""
+    email_found_at: str = ""
+    consent_basis: str = ""
+    consent_note: str = ""
     status: str = "new"        # new/contacted/replied/meeting/closed/lost
     score: int = 0
     personalization_notes: str = ""

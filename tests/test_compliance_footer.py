@@ -66,22 +66,28 @@ async def test_replies_get_no_footer(state):
 
 
 @pytest.mark.asyncio
-async def test_without_an_address_cold_email_still_goes_with_the_opt_out_line(state, caplog):
+async def test_without_an_address_cold_email_stays_in_the_queue(state):
     pid = await seed_prospect(state, status="contacted")
-    await _approved(state, pid)
+    item_id = await _approved(state, pid)
     provider = FakeProvider()
     await _sender(state, provider, address="")._drain_due()
-    assert provider.sent[0]["body"] == "A short, plain note. Question?\n\n" + LINE
-    assert "postal_address" in caplog.text
+    assert provider.sent == []
+    item = await state.get_outbox_item(item_id)
+    assert item["status"] == "pending_review"
+    assert item["error"].startswith("CASL:")
+    assert "mailing address" in item["error"]
 
 
 @pytest.mark.asyncio
-async def test_both_lines_can_be_turned_off(state):
+async def test_without_an_unsubscribe_line_cold_email_stays_in_the_queue(state):
     pid = await seed_prospect(state, status="contacted")
-    await _approved(state, pid)
+    item_id = await _approved(state, pid)
     provider = FakeProvider()
-    await _sender(state, provider, address="", line="")._drain_due()
-    assert provider.sent[0]["body"] == "A short, plain note. Question?"
+    await _sender(state, provider, line="")._drain_due()
+    assert provider.sent == []
+    item = await state.get_outbox_item(item_id)
+    assert item["status"] == "pending_review"
+    assert "unsubscribe" in item["error"]
 
 
 @pytest.mark.asyncio
@@ -388,7 +394,7 @@ def test_opt_out_line_takes_any_wording_but_no_link():
     for good in ("Reply STOP to opt out.", "Just let me know and I won't email you again.",
                  "Not the right time? Say so and I'll leave you be."):
         assert ComplianceConfig(opt_out_line=good).opt_out_line == good
-    assert "Just let me know" in ComplianceConfig().opt_out_line
+    assert "Reply STOP" in ComplianceConfig().opt_out_line
     assert ComplianceConfig(opt_out_line="").opt_out_line == ""
     # Left blank in YAML (null) means empty, not a crash.
     assert ComplianceConfig(postal_address=None, opt_out_line=None).opt_out_line == ""

@@ -369,7 +369,7 @@ async def test_existing_usage_rows_become_claude(tmp_path):
     assert await sm.get_usage_today("codex") == 0
     summary = await sm.get_state_summary()
     assert summary["usage_today"] == 7
-    assert summary["usage_today_by_provider"] == {"claude": 7, "codex": 0}
+    assert summary["usage_today_by_provider"] == {"claude": 7, "codex": 0, "grok": 0}
     with pytest.raises(ValueError):
         await sm.record_usage_event(provider="gemini")
 
@@ -695,6 +695,9 @@ def test_quota_card_renders_gauges_and_limit_reached():
     assert _render_quota_card({"quota_provider": "", "quota": None}) == ""
     claude = _render_quota_card({"quota_provider": "claude", "quota": None})
     assert "Claude Subscription Quota" in claude and "unavailable" in claude
+    grok = _render_quota_card({"quota_provider": "grok", "quota": None, "quota_status": "api"})
+    assert "Grok (xAI API)" in grok and "billed per token" in grok
+    assert "Quota unavailable" not in grok
 
 
 def test_cli_usage_reads_only_the_active_providers_quota(monkeypatch, tmp_path, capsys):

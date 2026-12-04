@@ -478,10 +478,11 @@ async def seed_named(state, *, company_record="", company_field="", first="Sam",
     if company_record:
         company_id = await state.add_company(Company(
             name=company_record, domain=email.split("@")[1]))
+    from sellbird.casl import PUBLISHED_FIELDS
     return await state.add_prospect(Prospect(
         company_id=company_id, first_name=first, last_name=last, title="Owner",
         company=company_field, email=email, email_status="verified",
-        email_verified=True, source=source))
+        email_verified=True, source=source, **PUBLISHED_FIELDS))
 
 
 async def checked_send(state, pid, to="sam@acme-widgets.example"):

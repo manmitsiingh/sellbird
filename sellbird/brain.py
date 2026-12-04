@@ -1,10 +1,11 @@
 """Brain — Sellbird's thinking engine.
 
 Runs on the operator's Claude subscription (Claude Code headless, the
-default) or, when ``brain.provider: codex`` is configured, their ChatGPT
-subscription through an isolated Codex runtime (see sellbird/codex.py). The
-provider is fixed per Brain; a failing provider never falls back to the
-other one.
+default), their ChatGPT subscription through an isolated Codex runtime
+(``brain.provider: codex``, see sellbird/codex.py), or, when
+``brain.provider: grok`` is configured, xAI's Grok API (see sellbird/xai.py).
+The provider is fixed per Brain; a failing provider never falls back to
+another one.
 """
 
 import asyncio
@@ -40,7 +41,7 @@ _NON_RETRYABLE_PATTERNS = (
 )
 
 
-PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex"}
+PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex", "grok": "Grok"}
 
 # Settings key holding the brain's last health transition, for `sellbird
 # status` and the dashboard: {"provider", "status": "ok"|"paused", "reason",
@@ -51,6 +52,9 @@ BRAIN_STATUS_KEY = "brain_status"
 # CLI version, model choice, an unsafe Codex config layer). After one, the
 # Brain stops starting runtimes until something changes.
 _PERSISTENT_CODEX_KINDS = {"setup", "auth", "isolation"}
+# Grok failures that repeat until the operator acts (missing key, a rejected
+# key, an empty xAI balance, a bad model or endpoint).
+_PERSISTENT_GROK_KINDS = {"setup", "auth", "payment"}
 # Re-check a paused provider at least this often even if nothing changed
 # on disk (e.g. a managed config layer was fixed).
 PROVIDER_RECHECK_SECONDS = 1800
@@ -113,6 +117,7 @@ class Brain:
         self.provider = self.config.provider
         self.model = self.config.model
         self.codex = None
+        self.xai = None
         # Whether the last think_json got no reply at all (an outage, logout,
         # rate limit or timeout), as opposed to a reply that wasn't valid
         # JSON. Callers that count model failures must not count outages.
@@ -130,6 +135,14 @@ class Brain:
                 model=self.model, reasoning_effort=self.config.reasoning_effort
             )
             self.quota = CodexQuotaClient(self.codex)
+        elif self.provider == "grok":
+            from sellbird.xai import XaiClient, XaiQuota
+            self.xai = XaiClient(
+                model=self.model, reasoning_effort=self.config.reasoning_effort
+            )
+            # A blank model means grok-4.7, so logs and status name it.
+            self.model = self.xai.model
+            self.quota = XaiQuota()
         else:
             # Lazy import avoids a cycle (quota -> usage -> state).
             from sellbird.integrations.quota import QuotaClient
@@ -166,6 +179,8 @@ class Brain:
         PROVIDER_RECHECK_SECONDS, so a persistent problem doesn't start
         runtimes every heartbeat.
         """
+        if self.provider == "grok":
+            return await self._grok_preflight()
         if self.provider != "codex":
             return await self._claude_preflight()
         from sellbird.codex import CodexError
@@ -207,6 +222,37 @@ class Brain:
                 await self._mark_available()
         return ""
 
+    async def _grok_preflight(self) -> str:
+        """Key and endpoint only. Does not call xAI, so a check is free."""
+        from sellbird.xai import XaiError
+
+        await self._expire_usage_pause()
+        if self.unavailable:
+            unchanged = self._fingerprint() == self._unavailable_fingerprint
+            recent = time.monotonic() - self._unavailable_at < PROVIDER_RECHECK_SECONDS
+            if unchanged and recent:
+                return self.unavailable
+        try:
+            self.xai.check_configured()
+        except XaiError as e:
+            await self._mark_unavailable(e)
+            return self.unavailable
+        if self.unavailable:
+            await self._mark_available()
+        elif not self._status_synced:
+            logger.info(
+                f"Grok ready: XAI_API_KEY is set, model {self.xai.model}, no tools, "
+                "prompts are not stored on xAI (no prompt sent)."
+            )
+            self._status_synced = True
+            try:
+                stored = parse_brain_status(await self.state.get_setting(BRAIN_STATUS_KEY))
+            except Exception:
+                stored = {}
+            if stored.get("status") == "paused" and stored.get("provider") == "grok":
+                await self._mark_available()
+        return ""
+
     async def _claude_preflight(self) -> str:
         """Claude: the installed CLI must support every isolation flag
         (claude_runtime.check_cli). Runs ``claude --help`` only: no login
@@ -225,6 +271,8 @@ class Brain:
     def _fingerprint(self):
         if self.provider == "codex":
             return self.codex.fingerprint()
+        if self.provider == "grok":
+            return self.xai.fingerprint()
         from sellbird.claude_runtime import fingerprint
         return fingerprint()
 
@@ -296,6 +344,11 @@ class Brain:
                                                timeout=timeout, agent=agent, task=task)
         if self.provider == "codex":
             return await self._think_codex(
+                prompt, session_id=session_id, timeout=timeout,
+                max_retries=max_retries, agent=agent, task=task,
+            )
+        if self.provider == "grok":
+            return await self._think_grok(
                 prompt, session_id=session_id, timeout=timeout,
                 max_retries=max_retries, agent=agent, task=task,
             )
@@ -513,6 +566,85 @@ class Brain:
             f"Last error: {last_error[:200]}"
         )
         return ""
+
+    async def _think_grok(
+        self,
+        prompt: str,
+        session_id: str | None,
+        timeout: float,
+        max_retries: int,
+        agent: str,
+        task: str,
+    ) -> str:
+        """One xAI Responses call per attempt (see sellbird/xai.py)."""
+        from sellbird.xai import XaiError
+
+        paused = self.paused_reason
+        if paused:
+            logger.debug(f"Grok call skipped: {paused}")
+            return ""
+        logger.debug(f"Brain call via Grok (label={session_id})")
+        last_error = ""
+        for attempt in range(max_retries + 1):
+            if attempt > 0:
+                delay = RETRY_BASE_DELAY * (2 ** (attempt - 1))
+                logger.info(
+                    f"Retrying Grok call in {delay:.0f}s "
+                    f"(attempt {attempt + 1}/{max_retries + 1})..."
+                )
+                await asyncio.sleep(delay)
+            try:
+                result = await self.xai.complete(prompt, timeout=timeout)
+            except XaiError as e:
+                last_error = str(e)
+                if e.retryable:
+                    logger.warning(f"Grok call failed: {e}")
+                    continue
+                logger.error(f"Grok call failed: {e}")
+                if e.kind in _PERSISTENT_GROK_KINDS:
+                    await self._mark_unavailable(e)
+                return ""
+            except Exception as e:
+                logger.error(f"Grok call failed unexpectedly ({type(e).__name__}).")
+                return ""
+
+            try:
+                await self.state.increment_usage(provider="grok")
+            except Exception as e:
+                logger.warning(f"Failed to record usage counter: {e}")
+            try:
+                await self._record_grok_usage(result, agent=agent, task=task,
+                                              label=session_id or "")
+            except Exception as e:
+                logger.warning(f"Failed to record usage event: {e}")
+            return result.text
+
+        logger.error(
+            f"Grok call failed after {max_retries + 1} attempts. "
+            f"Last error: {last_error[:200]}"
+        )
+        return ""
+
+    async def _record_grok_usage(self, result, agent: str, task: str, label: str):
+        """One usage row per Grok call. Tokens are real; dollars stay 0
+        because the xAI console is the bill, and a price table in Sellbird
+        would go stale."""
+        if not agent and label.startswith("sellbird-"):
+            agent = label[len("sellbird-"):].split("-")[0]
+        await self.state.record_usage_event(
+            agent=agent,
+            task=task or label,
+            session_id=result.response_id,
+            model=result.model,
+            duration_ms=result.duration_ms,
+            num_turns=1,
+            source="xai_responses",
+            provider="grok",
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+            cache_read_tokens=result.cache_read_tokens,
+            cost_usd=0.0,
+        )
 
     async def _record_codex_usage(self, result, agent: str, task: str, label: str):
         """One usage row per Codex call. ChatGPT plans aren't billed per

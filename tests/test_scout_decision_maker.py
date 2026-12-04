@@ -195,7 +195,7 @@ async def test_inbox_deep_in_a_long_page_is_found(no_network):
     pages = {"https://summitcrestroofingandsiding.test":
              filler + '<a href="mailto:info@summitcrestroofingandsiding.test">Email</a>'}
     scout = site_scout(pages)
-    assert await scout._find_inbox_address("summitcrestroofingandsiding.test") == \
+    assert (await scout._find_inbox_address("summitcrestroofingandsiding.test"))[0] == \
         "info@summitcrestroofingandsiding.test"
 
 
@@ -209,7 +209,7 @@ async def test_inbox_on_the_businesses_other_domain_is_allowed(no_network):
             status_code=200),
     }
     scout = site_scout(pages)
-    assert await scout._find_inbox_address("prairieheritageroofing.test") == "admin@phroofing.test"
+    assert (await scout._find_inbox_address("prairieheritageroofing.test"))[0] == "admin@phroofing.test"
 
 
 @pytest.mark.asyncio
@@ -219,7 +219,7 @@ async def test_inbox_on_someone_elses_domain_is_not(no_network):
         "https://roofsupplier.test": "<title>Roof Supplier</title>",
     }
     scout = site_scout(pages)
-    assert await scout._find_inbox_address("acme.com") == ""
+    assert (await scout._find_inbox_address("acme.com"))[0] == ""
 
 
 @pytest.mark.asyncio

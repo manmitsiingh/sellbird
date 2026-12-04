@@ -679,6 +679,17 @@ MIGRATIONS: list[str] = [
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
     """,
+    # ── v24: Grok (xAI API) calls count separately from subscription calls ──
+    """
+    ALTER TABLE usage_log ADD COLUMN grok_calls INTEGER DEFAULT 0;
+    """,
+    # ── v25: where and when an email address was published (CASL) ──
+    """
+    ALTER TABLE prospects ADD COLUMN email_found_url TEXT DEFAULT '';
+    ALTER TABLE prospects ADD COLUMN email_found_at TEXT DEFAULT '';
+    ALTER TABLE prospects ADD COLUMN consent_basis TEXT DEFAULT '';
+    ALTER TABLE prospects ADD COLUMN consent_note TEXT DEFAULT '';
+    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.
@@ -687,8 +698,8 @@ DEAL_TEXT_MAX = 300
 DEAL_NOTES_MAX = 4000
 AGENT_LOG_KEEP = 5000
 
-BRAIN_PROVIDERS = ("claude", "codex")
-_USAGE_LOG_COLUMN = {"claude": "claude_calls", "codex": "codex_calls"}
+BRAIN_PROVIDERS = ("claude", "codex", "grok")
+_USAGE_LOG_COLUMN = {"claude": "claude_calls", "codex": "codex_calls", "grok": "grok_calls"}
 
 # When a company was last profiled: the newer of the explicit check stamp
 # (set on every attempt, reachable or not) and its latest profile observation
@@ -946,8 +957,9 @@ class StateManager:
                     email_status, phone, phone_verified, linkedin_url, title,
                     seniority, department, source, source_url, status, score,
                     personalization_notes, company, industry, company_size,
-                    created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    created_at, updated_at, email_found_url, email_found_at,
+                    consent_basis, consent_note)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     prospect.id, prospect.company_id,
                     prospect.first_name, prospect.last_name,
@@ -962,6 +974,10 @@ class StateManager:
                     prospect.company, prospect.industry, prospect.company_size,
                     prospect.created_at.isoformat(),
                     prospect.updated_at.isoformat(),
+                    (prospect.email_found_url or "")[:500],
+                    (prospect.email_found_at or "")[:40],
+                    (prospect.consent_basis or "")[:80],
+                    (prospect.consent_note or "")[:300],
                 ),
             )
             if cursor.rowcount == 1:
@@ -990,6 +1006,27 @@ class StateManager:
                         if row:
                             prospect.id = row[0]
                             break
+            if (prospect.consent_basis or "").strip():
+                # A later visit that actually saw the address fills in a
+                # person who was stored without one, and puts them back in
+                # line if writing was skipped for that reason.
+                await db.execute(
+                    """UPDATE prospects SET
+                         email_found_url = CASE WHEN consent_basis = '' THEN ? ELSE email_found_url END,
+                         email_found_at = CASE WHEN consent_basis = '' THEN ? ELSE email_found_at END,
+                         consent_note = CASE WHEN consent_basis = '' THEN ? ELSE consent_note END,
+                         consent_basis = CASE WHEN consent_basis = '' THEN ? ELSE consent_basis END,
+                         status = CASE WHEN status = 'no_consent' AND consent_basis = '' THEN 'new' ELSE status END
+                       WHERE id = ? AND consent_basis = ''""",
+                    (
+                        (prospect.email_found_url or "")[:500],
+                        (prospect.email_found_at or "")[:40],
+                        (prospect.consent_note or "")[:300],
+                        (prospect.consent_basis or "")[:80],
+                        prospect.id,
+                    ),
+                )
+                await db.commit()
         return prospect.id
 
     async def get_prospect(self, prospect_id: str) -> Prospect | None:
@@ -2222,8 +2259,9 @@ class StateManager:
                 cursor = await db.execute(
                     "UPDATE outbox SET status = 'approved', approved_by = 'you', error = '', "
                     "updated_at = ? WHERE status = 'pending_review' "
+                    "AND COALESCE(error, '') NOT LIKE ? "
                     "AND COALESCE(error, '') NOT LIKE ?",
-                    (_utcnow().isoformat(), HELD_FOR_REVIEW + "%"),
+                    (_utcnow().isoformat(), HELD_FOR_REVIEW + "%", "CASL:%"),
                 )
             await db.commit()
             return cursor.rowcount
@@ -3629,11 +3667,13 @@ class StateManager:
             ) as cursor:
                 auto_reply_handoffs = (await cursor.fetchone())[0]
             async with db.execute(
-                "SELECT claude_calls, codex_calls FROM usage_log WHERE date = ?", (today,)
+                "SELECT claude_calls, codex_calls, grok_calls FROM usage_log WHERE date = ?",
+                (today,),
             ) as cursor:
                 usage_row = await cursor.fetchone()
                 usage_today = (usage_row[0] or 0) if usage_row else 0
                 codex_today = (usage_row[1] or 0) if usage_row else 0
+                grok_today = (usage_row[2] or 0) if usage_row else 0
 
         return {
             "prospects": prospect_counts,
@@ -3651,7 +3691,9 @@ class StateManager:
             "open_conversations": open_conversations,
             "auto_reply_handoffs": auto_reply_handoffs,
             "usage_today": usage_today,  # Claude calls (kept for compatibility)
-            "usage_today_by_provider": {"claude": usage_today, "codex": codex_today},
+            "usage_today_by_provider": {
+                "claude": usage_today, "codex": codex_today, "grok": grok_today,
+            },
             # Companies discovered but not yet read. The heartbeat profiles
             # these every cycle — it is free, so it never competes with the
             # Claude budget the rest of the loop is rationing.

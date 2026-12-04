@@ -185,11 +185,12 @@ async def _test_claude(brain: Brain) -> bool:
 
 def _ask_brain_config() -> BrainConfig:
     """Ask which subscription Sellbird thinks with. Claude is the default."""
-    _print_sellbird("I think with an AI subscription you already pay for:")
+    _print_sellbird("I can think with a subscription you already pay for, or with Grok:")
     print("    claude — your Claude plan, via Claude Code (default)")
     print("    codex  — your ChatGPT plan, via the Codex CLI")
+    print("    grok   — xAI's Grok API, billed per token (XAI_API_KEY in .env)")
     while True:
-        provider = _ask("Which one? (claude/codex)", default="claude").lower()
+        provider = _ask("Which one? (claude/codex/grok)", default="claude").lower()
         if provider == "codex":
             from sellbird.codex import CodexError, require_supported_platform
             try:
@@ -197,16 +198,23 @@ def _ask_brain_config() -> BrainConfig:
             except CodexError as e:
                 print(f"    ({e})")
                 continue
-        if provider in ("claude", "codex"):
+        if provider in ("claude", "codex", "grok"):
             break
-        print("    (type claude or codex)")
+        print("    (type claude, codex or grok)")
     if provider == "codex":
         from sellbird.codex import SUGGESTED_MODEL
         print(f"    {SUGGESTED_MODEL} is the Codex model Sellbird has verified as text-only")
         print("    (no code-execution tools). Press Enter to use it, or type another.")
+    elif provider == "grok":
+        from sellbird.xai import DEFAULT_MODEL
+        print(f"    {DEFAULT_MODEL} is the Grok model Sellbird calls (text only, no tools).")
+        print("    Press Enter to use it, or type another model id.")
     while True:
         if provider == "codex":
             model = _ask("Model", default=SUGGESTED_MODEL, required=False)
+        elif provider == "grok":
+            from sellbird.xai import DEFAULT_MODEL
+            model = _ask("Model", default=DEFAULT_MODEL, required=False)
         else:
             model = _ask("Model (leave blank for the default)", required=False)
         try:
@@ -298,6 +306,8 @@ class SetupWizard:
         self.brain_config = _ask_brain_config()
         if self.brain_config.provider == "codex":
             await self._check_codex()
+        elif self.brain_config.provider == "grok":
+            await self._check_grok()
         else:
             await self._check_claude()
 
@@ -326,6 +336,38 @@ class SetupWizard:
             _print_sellbird("Claude CLI is installed but headless mode isn't working.")
             _print_sellbird("Make sure you're logged in: run 'claude login'")
             print("\n         Also verify your Max subscription is active.")
+            if not _ask_yes_no("Continue anyway?", default=False):
+                raise SystemExit(1)
+        self._check_python_packages()
+
+    async def _check_grok(self):
+        """No CLI. The key stays in .env — setup never asks you to paste it."""
+        from sellbird.xai import XaiClient
+
+        print("\n  Checking XAI_API_KEY...", end=" ")
+        client = XaiClient(model=self.brain_config.model,
+                           reasoning_effort=self.brain_config.reasoning_effort)
+        try:
+            client.check_configured()
+        except Exception as e:
+            print("✗ Not set")
+            _print_sellbird(str(e))
+            _print_sellbird("Add the key to .env yourself, then re-run setup or start Sellbird.")
+            if not _ask_yes_no("Continue anyway?", default=False):
+                raise SystemExit(1)
+            self._check_python_packages()
+            return
+        print("✓ Found")
+        print("  Testing Grok (one short call, billed by xAI)...", end=" ", flush=True)
+        state = StateManager()
+        await state.init_db()
+        brain = Brain(state, self.brain_config)
+        if await _test_claude(brain):
+            print("✓ Working")
+        else:
+            print("✗ Failed")
+            _print_sellbird("The key is set, but Grok didn't answer. Check the key,")
+            _print_sellbird("the model name, and that the xAI account has credit.")
             if not _ask_yes_no("Continue anyway?", default=False):
                 raise SystemExit(1)
         self._check_python_packages()
@@ -926,10 +968,20 @@ class SetupWizard:
 """)
 
         # Show what's configured
+        if self.brain_config.provider == "codex":
+            brain_check = ("Codex CLI (ChatGPT plan)", _check_codex_cli())
+        elif self.brain_config.provider == "grok":
+            from sellbird.xai import XaiClient
+            try:
+                XaiClient().check_configured()
+                grok_ready = True
+            except Exception:
+                grok_ready = False
+            brain_check = ("Grok (xAI API key)", grok_ready)
+        else:
+            brain_check = ("Claude Code CLI", _check_claude_cli())
         checks = {
-            ("Codex CLI (ChatGPT plan)" if self.brain_config.provider == "codex"
-             else "Claude Code CLI"): (_check_codex_cli() if self.brain_config.provider == "codex"
-                                      else _check_claude_cli()),
+            brain_check[0]: brain_check[1],
             "Instantly API": bool(self.env_vars.get("INSTANTLY_API_KEY")),
             "LinkedIn": bool(self.env_vars.get("LINKEDIN_EMAIL")),
             "Cloudflare Crawl": bool(self.env_vars.get("CLOUDFLARE_ACCOUNT_ID")),

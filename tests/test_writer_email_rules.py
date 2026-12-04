@@ -73,9 +73,11 @@ async def state(tmp_path):
 
 
 async def prospect(state, first="Ana"):
+    from sellbird.casl import PUBLISHED_FIELDS
     pid = await state.add_prospect(Prospect(
         first_name=first, last_name="Doe", title="Owner", company=f"{first} Co",
-        industry="Roofing", email=f"{first.lower()}@x.test", email_status="verified"))
+        industry="Roofing", email=f"{first.lower()}@x.test", email_status="verified",
+        **PUBLISHED_FIELDS))
     return await state.get_prospect(pid)
 
 

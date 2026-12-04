@@ -35,10 +35,11 @@ def config(require_tip=None, site_facts=None):
 
 
 async def add(state, n, notes="", company_id=""):
+    from sellbird.casl import PUBLISHED_FIELDS
     return await state.add_prospect(Prospect(
         first_name=f"P{n}", last_name="Doe", title="Owner", company=f"Co{n}",
         industry="Bakery", email=f"p{n}@co{n}.example", email_status="verified",
-        personalization_notes=notes, company_id=company_id,
+        personalization_notes=notes, company_id=company_id, **PUBLISHED_FIELDS,
     ))
 
 

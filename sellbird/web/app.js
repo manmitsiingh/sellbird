@@ -98,6 +98,7 @@ const STATUS = {
   bounced:        ['Bounced', 'bad'],
   write_failed:   ["Couldn't write", 'bad'],
   no_tip:         ['Nothing to write about yet', 'idle'],
+  no_consent:     ['No published address', 'bad'],
   queued:         ['Queued', 'active'],
   opted_out:      ['Opted out', 'bad'],
   // campaigns
@@ -1879,19 +1880,24 @@ async function loadLogs() {
 
 // Calls today per subscription — each labelled with the provider it ran on.
 function brainCallChips(data) {
+  const names = {claude: 'Claude', codex: 'Codex', grok: 'Grok'};
+  const nameOf = (provider) => Object.prototype.hasOwnProperty.call(names, provider) ? names[provider] : 'Brain';
   const chip = (label, n) => '<span class="chip">' + label + ' calls today <b>' + escHtml(String(n || 0)) + '</b></span>';
-  const codex = data.codex_calls_today || 0;
+  const counts = {
+    claude: data.claude_calls_today || 0,
+    codex: data.codex_calls_today || 0,
+    grok: data.grok_calls_today || 0,
+  };
   const st = data.brain_status || {};
   // A paused brain must not look healthy: say so, and why.
   const paused = st.status === 'paused'
     ? '<span class="chip" title="' + escHtml(st.reason || '') + '">' +
-      escHtml(st.provider === 'codex' ? 'Codex' : 'Brain') + ' <b>paused</b>: ' +
+      escHtml(nameOf(st.provider)) + ' <b>paused</b>: ' +
       escHtml((st.reason || '').slice(0, 120)) + '</span>'
     : '';
-  if (data.brain_provider === 'codex') {
-    return paused + chip('Codex', codex) + (data.claude_calls_today ? chip('Claude', data.claude_calls_today) : '');
-  }
-  return paused + chip('Claude', data.claude_calls_today) + (codex ? chip('Codex', codex) : '');
+  const active = data.brain_provider || 'claude';
+  const order = [active, 'claude', 'codex', 'grok'].filter((p, i, all) => all.indexOf(p) === i);
+  return paused + order.filter(p => p === active || counts[p]).map(p => chip(nameOf(p), counts[p])).join('');
 }
 
 function fmtTokens(n) {
@@ -1919,6 +1925,12 @@ function emailTag(p) {
 function quotaCardHtml(data) {
   const provider = data && data.quota_provider;
   if (!provider) return '';
+  if (provider === 'grok') {
+    return '<h2>Grok (xAI API)</h2>' +
+      '<p class="muted">Grok is billed per token on your xAI account. Sellbird does not read that bill. ' +
+      'It counts its own calls and stops for the day at the call cap ' +
+      '(usage.max_daily_claude_percent of 200).</p>';
+  }
   const title = provider === 'codex' ? 'Codex (ChatGPT plan) Quota' : 'Claude Subscription Quota';
   let html = '<h2>' + escHtml(title) + '</h2>';
   if (!data.quota || !Object.keys(data.quota).length) {
@@ -1953,6 +1965,12 @@ async function loadUsage() {
   const qHtml = quotaCardHtml(data);
   quotaEl.innerHTML = qHtml;
   quotaEl.style.display = qHtml ? 'block' : 'none';
+  const usageIntro = document.getElementById('usage-intro');
+  if (usageIntro) {
+    usageIntro.textContent = data.provider === 'grok'
+      ? 'Grok calls on your xAI account: calls and tokens. xAI bills per token on its own console; this page does not show the dollar charge.'
+      : 'Model usage on your subscription (Claude or Codex): calls and tokens by provider, agent and task. Subscription plans aren\'t billed per token, so there are no dollar costs here.';
+  }
 
   // Totals cards — usage-first (calls is the headline; tokens as chips).
   // No dollars: on a subscription plan usage isn't billed per token.
@@ -2009,8 +2027,9 @@ async function loadUsage() {
 
   const anyRows = (data.by_agent || []).length || (data.by_task || []).length;
   if (!anyRows) {
+    const who = data.provider === 'grok' ? 'Grok' : 'Claude or Codex';
     tablesEl.innerHTML = emptyState(icon('usage'), 'No usage recorded yet',
-      'Once Sellbird starts making model calls (Claude or Codex), every one is logged here with exact calls and tokens by provider, agent and task.');
+      'Once Sellbird starts making model calls (' + who + '), every one is logged here with exact calls and tokens by provider, agent and task.');
   } else {
     const providers = data.by_provider || [];
     const showProviders = providers.length > 1 || (providers.length === 1 && providers[0].provider !== 'claude');
@@ -2073,13 +2092,18 @@ async function loadOutbox() {
     : '');
   // Only once there is mail to warn about: a fresh install sends nothing.
   const anyMail = pending.length || (data.approved || []).length || (data.sent || []).length;
-  if (data.compliance_notice && anyMail) {
+  if (data.compliance_notice) {
     banner.innerHTML +=
-      '<div class="banner wait">' + icon('alert') + '<div><b>Add your postal address</b>' +
-        '<p>' + escHtml('Cold emails are going out without ' + [/postal_address/.test(data.compliance_notice) ? 'a postal address' : '',
-          /opt_out_line/.test(data.compliance_notice) ? 'a way to opt out' : ''].filter(Boolean).join(' or ') +
-          '. US law (CAN-SPAM) asks for both in every cold email.') + '</p>' +
+      '<div class="banner wait">' + icon('alert') + '<div><b>Cold email is held</b>' +
+        '<p>' + escHtml(data.compliance_notice) + '</p>' +
         '<div class="banner-acts">' + fixBtn('Add your address', 'company', 'co-c-address', 'btn-primary') + '</div></div></div>';
+  }
+  if (data.no_consent) {
+    banner.innerHTML +=
+      '<div class="banner wait">' + icon('alert') + '<div><b>' + data.no_consent +
+        (data.no_consent === 1 ? ' person was not emailed' : ' people were not emailed') + '</b>' +
+        '<p>Their address was not published on a business page, or the page and time were not recorded. ' +
+        'Canada\'s anti-spam law needs that before a cold email can go out.</p></div></div>';
   }
 
   outboxLog();
@@ -2281,6 +2305,11 @@ function heldReason(item) {
   return why.charAt(0).toUpperCase() + why.slice(1);
 }
 
+function caslReason(item) {
+  const e = String((item && item.error) || '');
+  return e.startsWith('CASL:') ? e.slice(5).trim() : '';
+}
+
 // The Outbox as the mockup draws it: a list of drafts, each opening in place
 // with the reason the person was picked, then Approve, Ask your agent, Skip.
 function draftWhy(it) {
@@ -2297,6 +2326,10 @@ function renderDraft(it) {
   const parts = String(name).split(/[\s@.]+/);
   const open = _desk.open === it.id;
   const held = heldReason(it);
+  const casl = caslReason(it);
+  const published = c.consent_basis === 'conspicuous_publication' && c.email_found_url
+    ? 'Address published at ' + c.email_found_url + (c.email_found_at ? ' (' + c.email_found_at + ')' : '') + '.'
+    : '';
   const editing = _desk.editing === it.id;
   const why = draftWhy(it);
   const first = String(c.contact || '').split(' ')[0] || 'this person';
@@ -2331,8 +2364,12 @@ function renderDraft(it) {
       '<div class="agentnote">' + SPARK_SVG + '<div><b>Why ' + escHtml(first) + ':</b> ' +
         (why.text ? escHtml(why.text) : 'no reason was recorded for this one, so check their site before you approve.') +
         (why.role ? ' ' + escHtml(why.role) + '.' : '') + '</div></div>' +
+      (casl ? '<div class="banner wait">' + icon('alert') + '<div><b>This email can\'t go out yet</b>' +
+        '<p>' + escHtml(casl) + '</p></div></div>' : '') +
       (held ? '<div class="banner wait">' + icon('alert') + '<div><b>Sellbird held this instead of sending it</b>' +
         '<p>' + escHtml(held) + '. Read it first: text from a website or an email can try to steer what Sellbird writes.</p></div></div>' : '') +
+      (it.kind !== 'reply' && (published || c.consent_note) ? '<p class="s">' +
+        escHtml(published || c.consent_note) + '</p>' : '') +
       '<p class="draft-to">To ' + escHtml(it.to_email) + ' · sends ' + escHtml(formatDate(it.send_at)) + '</p>' +
       draft + (added ? '<div class="desk-footer" title="Added when it sends">' + escHtml(added) + '</div>' : '') +
       '<div class="draft-acts">' + acts + '</div>' +
@@ -2357,10 +2394,12 @@ function paintDesk() {
   if (el && _desk.items.length) el.innerHTML = renderDesk(_desk.items);
 }
 
-// How many Approve all would approve: every one waiting, less those Sellbird held.
+// How many Approve all would approve: every one waiting, less those Sellbird
+// held for a look and less those blocked by the anti-spam checks.
 function approvable() {
-  const shown = _desk.items.length - _desk.items.filter(p => heldReason(p)).length;
-  return Math.max(shown, (_desk.total || 0) - _desk.items.filter(p => heldReason(p)).length);
+  const blocked = _desk.items.filter(p => heldReason(p) || caslReason(p)).length;
+  const shown = _desk.items.length - blocked;
+  return Math.max(shown, (_desk.total || 0) - blocked);
 }
 
 // Open or close one draft in place. A second click mid-way reverses it:
@@ -5926,10 +5965,10 @@ async function loadCompany() {
     <div class="company-card-head"><h3 id="co-law-h">Booking and the law</h3>
       <span class="hint">Under every cold email, and in replies to interested people</span></div>
     <div class="form-group"><label class="form-label" for="co-c-address">Postal address <span class="hint">a street address, PO box or virtual mailbox you get mail at</span></label>
-      <input class="form-input" id="co-c-address" autocomplete="street-address" value="${ce((data.compliance || {}).postal_address || '')}" placeholder="100 Example Street, Springfield"></div>
+      <input class="form-input" id="co-c-address" autocomplete="street-address" value="${ce((data.compliance || {}).postal_address || '')}" placeholder="100 Example Street, Toronto, ON M5V 2T6"></div>
     <div class="form-group"><label class="form-label" for="co-c-optout">Opt-out line</label>
       <input class="form-input" id="co-c-optout" value="${ce((data.compliance || {}).opt_out_line || '')}"></div>
-    <p class="desc">US law (CAN-SPAM) asks for both in every cold email. Sellbird adds them under each one; never to replies.</p>
+    <p class="desc">US law (CAN-SPAM) and Canada's anti-spam law (CASL) require both on every cold email. Sellbird adds them when it sends, and holds the email until they are set. Replies don't get them. Example address: 100 Example Street, Toronto, ON M5V 2T6.</p>
     <div class="offer-actions"><button class="btn btn-primary btn-sm" onclick="saveCompanySection('compliance')">Save</button></div>
     <div class="form-group" style="margin-top:16px"><label class="form-label" for="co-o-booking">Booking link <span class="hint">offered to people who want to meet</span></label>
       <input class="form-input" id="co-o-booking" type="url" value="${ce(o.booking_url || '')}" placeholder="https://cal.example.com/you/15min"></div>

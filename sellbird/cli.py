@@ -242,12 +242,17 @@ def cmd_status(args):
         if no_tip:
             print(f"  Nothing to write about: {no_tip} (writer.require_tip skipped them; "
                   "`sellbird retry-writes --no-tip` tries again once more is known)")
+        no_consent = (summary.get("prospects") or {}).get("no_consent", 0)
+        if no_consent:
+            print(f"  No published address: {no_consent} (cold email needs the page "
+                  "and time the address was published)")
         print(f"  Draft campaigns:      {summary['draft_campaigns']}")
         print(f"  Active campaigns:     {summary['active_campaigns']}")
         print(f"  Open conversations:   {summary['open_conversations']}")
         by_provider = summary.get("usage_today_by_provider", {})
         print(f"  Claude calls today:   {by_provider.get('claude', summary['usage_today'])}")
         print(f"  Codex calls today:    {by_provider.get('codex', 0)}")
+        print(f"  Grok calls today:     {by_provider.get('grok', 0)}")
         from sellbird.config import compliance_notice, load_config, sending_notice
         loaded = None
         try:
@@ -319,11 +324,15 @@ def cmd_status(args):
                 elif brain.provider == "codex":
                     print(f"  Brain:                {label} ready (CLI, isolation, login, "
                           "model and account checked; no prompt sent)")
+                elif brain.provider == "grok":
+                    print(f"  Brain:                {label} ready (XAI_API_KEY is set; "
+                          "no prompt sent)")
                 else:
                     print(f"  Brain:                {label} CLI isolation flags present "
                           "(login not checked: Claude is checked by its first call)")
         elif brain_status.get("status") == "paused":
-            label = {"claude": "Claude", "codex": "Codex"}.get(brain_status.get("provider"), "Brain")
+            label = {"claude": "Claude", "codex": "Codex", "grok": "Grok"}.get(
+                brain_status.get("provider"), "Brain")
             print(f"  Brain:                {label} PAUSED since {brain_status.get('since', '?')}")
             print(f"                        {brain_status.get('reason', '')}")
         print()
@@ -365,10 +374,15 @@ def cmd_usage(args):
         except Exception:
             pass
 
-        label = {"claude": "Claude", "codex": "Codex"}.get(provider, "Brain")
+        label = {"claude": "Claude", "codex": "Codex", "grok": "Grok"}.get(provider, "Brain")
         print(f"\n  {label} Usage")
         print("  " + "=" * 52)
-        if windows:
+        if provider == "grok":
+            print("  Billed per token on your xAI account. This screen counts calls")
+            print("  and tokens; the dollar charge is on https://console.x.ai.")
+            print("  The daily cap is Sellbird's own call count (usage.max_daily_claude_percent")
+            print("  of 200).")
+        elif windows:
             labels = {"five_hour": "5-hour window", "seven_day": "Weekly",
                       "limit_reached": "Usage limit"}
             for key, w in windows.items():
@@ -1358,8 +1372,8 @@ def main():
         help="Max pages to crawl (default: 100)",
     )
     sub.add_argument(
-        "--provider", choices=["claude", "codex"], default=None,
-        help="Subscription to think with (default: the one in your config, else claude)",
+        "--provider", choices=["claude", "codex", "grok"], default=None,
+        help="What to think with: claude, codex, or grok (default: the one in your config, else claude)",
     )
     sub.add_argument("--model", default=None, help="Model for this provider (default: provider default)")
     sub.add_argument(

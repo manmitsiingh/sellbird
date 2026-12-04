@@ -15,6 +15,7 @@ import re
 from datetime import datetime, timezone
 
 from sellbird.brain import Brain
+from sellbird.casl import NO_CONSENT_STATUS, consent_block_reason
 from sellbird.config import EmailRulesError, SellbirdConfig, compliance_of, load_email_rules
 from sellbird.email_style import (
     BREAKUP_MAX_WORDS, FIRST_EMAIL_MAX_WORDS, FOLLOW_UP_MAX_WORDS,
@@ -264,8 +265,22 @@ class Writer:
             p for p in prospects_with_email
             if not await self.state.colleague_who_replied(p.id)
         ]
+        # CASL: don't spend a model call on someone whose address was never
+        # published. They stay out of the queue; the Outbox says how many.
+        had_deliverable = bool(prospects_with_email)
+        publishable = []
+        for prospect in prospects_with_email:
+            reason = consent_block_reason(prospect)
+            if not reason:
+                publishable.append(prospect)
+                continue
+            await self.state.update_prospect_status(prospect.id, NO_CONSENT_STATUS)
+            logger.info(f"Writer: not writing for {prospect.email}: {reason}")
+        prospects_with_email = publishable
         if not prospects_with_email:
             logger.info(
+                "Writer: No prospects with a published address to write for."
+                if had_deliverable else
                 "Writer: No prospects with deliverable (verified/risky) emails yet."
             )
             return

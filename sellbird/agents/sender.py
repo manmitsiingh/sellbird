@@ -23,6 +23,7 @@ from sellbird.config import (
     compliance_of, live_do_not_contact, operator_timezone, send_window_of,
 )
 from sellbird import extensions
+from sellbird.casl import CASL_HOLD, cold_email_block, consent_block_reason, identification_problems
 from sellbird.gate import autopilot_review, do_not_contact_match, pre_send_check
 from sellbird.send_hooks import NO_HEADERS_HOLD, SendCheck, SendHookError, extra_headers, first_verdict
 from sellbird.send_window import in_window, next_send_time, recipient_country, recipient_zone
@@ -418,6 +419,16 @@ class Sender:
             for step in campaign.sequence
         ]
 
+        compliance = compliance_of(self.config)
+        ident = identification_problems(
+            sequences[0]["body"] if sequences else "",
+            compliance.postal_address, compliance.opt_out_line)
+        if ident:
+            logger.warning(
+                f"Sender: not deploying '{campaign.name}' ({CASL_HOLD}{'; '.join(ident)})."
+            )
+            return
+
         await self.state.remember_footer_lines(compliance_footer_lines(self.config))
         result = await self.instantly.set_campaign_emails(campaign_id, sequences)
         if result is None:
@@ -462,6 +473,10 @@ class Sender:
                     f"Sender: Skipping {email} (email_status "
                     f"'{prospect.email_status or 'guess'}' not deliverable)."
                 )
+                continue
+            consent = consent_block_reason(prospect)
+            if consent:
+                logger.info(f"Sender: Skipping {email} (CASL: {consent}).")
                 continue
             seen_emails.add(email)
             prospects.append(prospect)
@@ -712,6 +727,17 @@ class Sender:
                 if item_id:
                     staged += 1
                     new_rows += 1
+                    hold = cold_email_block(
+                        self._with_footer(self._render(step.body, prospect)),
+                        compliance_of(self.config).postal_address,
+                        compliance_of(self.config).opt_out_line,
+                        prospect,
+                    )
+                    if hold:
+                        # Stays in the approval queue, even on autopilot.
+                        await self.state.update_outbox_item(
+                            item_id, status="pending_review", approved_by="",
+                            error=(CASL_HOLD + hold)[:300])
             if new_rows and self.inboxes is not None and self.inboxes.several:
                 # The thread's inbox: every one of its emails leaves from it.
                 await self.inboxes.assign(campaign.id, prospect.id, staged_now=True)
@@ -847,8 +873,9 @@ class Sender:
         if style:
             logger.warning(f"Sender: holding email to {item['to_email']}: {style}")
             return "pending_review", (HELD_FOR_REVIEW + "the email " + "; ".join(style))[:300]
+        outgoing = self._outgoing_body(item)
         gate = pre_send_check(
-            item["to_email"], item["subject"], self._outgoing_body(item),
+            item["to_email"], item["subject"], outgoing,
             prospect=prospect, allow_risky=allow_risky, kind=item["kind"],
             postal_address=compliance_of(self.config).postal_address,
             do_not_contact=live_do_not_contact(self.config),
@@ -859,6 +886,16 @@ class Sender:
                 f"{gate.reasons}"
             )
             return "failed", "gate: " + "; ".join(gate.reasons)[:300]
+        if item["kind"] == "sequence":
+            # Address, unsubscribe line, and a recorded publication. The
+            # model that wrote the draft does not get a say. A do-not-contact
+            # hit above still wins: that person is never emailed at all.
+            compliance = compliance_of(self.config)
+            hold = cold_email_block(
+                outgoing, compliance.postal_address, compliance.opt_out_line, prospect)
+            if hold:
+                logger.warning(f"Sender: holding email to {item['to_email']}: {CASL_HOLD}{hold}")
+                return "pending_review", (CASL_HOLD + hold)[:300]
         if (item.get("approved_by") == "autopilot"
                 and getattr(self.config.channels.email, "require_approval", True)):
             # Autopilot approved it, and autopilot has since been turned off.
