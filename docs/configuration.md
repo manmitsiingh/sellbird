@@ -37,6 +37,8 @@ sequence, so Claude calls and sends go to the best matches first.
 
 `max_daily_claude_percent` caps whichever subscription `brain.provider` uses (the name predates Codex support). For `grok` there is no subscription gauge, so the same setting becomes a daily call cap: 80 means 160 Grok calls, then Sellbird waits. Token charges are on the xAI account. See [Grok](grok.md).
 
+`compliance.postal_address` and `compliance.opt_out_line` go on every cold email, for Claude, Codex and Grok alike. Cold email waits until both are set. An example address is `100 Example Street, Toronto, ON M5V 2T6`. A reply of STOP is suppressed. See [Legal and deliverability](deliverability.md).
+
 If `sellbird.local.yaml` exists it wins. It's gitignored, so a fork can carry real product configuration while the tracked `sellbird.yaml` stays a template — nobody publishes their positioning and pricing by accident.
 
 ### Commands

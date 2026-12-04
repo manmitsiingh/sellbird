@@ -86,8 +86,11 @@ class Env:
 
 def make_sender(state, provider, require_approval=True):
     from sellbird.agents.sender import Sender
+    from sellbird.casl import EXAMPLE_POSTAL_ADDRESS
+    from sellbird.config import ComplianceConfig
     cfg = Cfg()
     cfg.channels.email.require_approval = require_approval
+    cfg.compliance = ComplianceConfig(postal_address=EXAMPLE_POSTAL_ADDRESS)
     sender = Sender(brain=None, state=state, config=cfg, env=Env())
     sender.provider = provider  # override registry lookup
     sender.send_pacing = False  # no inter-send sleeps in tests
@@ -118,10 +121,12 @@ def make_handler(state, provider, intent="question"):
 
 
 async def seed_prospect(state, email="jane@acme.com", status="new", estatus="verified"):
+    from sellbird.casl import CONSENT_PUBLISHED
     return await state.add_prospect(Prospect(
         first_name="Jane", last_name="Doe", title="VP", company="Acme",
         email=email, email_status=estatus, email_verified=(estatus == "verified"),
-        status=status,
+        status=status, consent_basis=CONSENT_PUBLISHED,
+        email_found_url="https://example.com/team", email_found_at="2026-06-01T15:00:00",
     ))
 
 

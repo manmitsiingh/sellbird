@@ -99,9 +99,13 @@ async def test_the_ramp_leaves_instantly_alone(state, monkeypatch):
     from sellbird.models.campaign import Campaign, EmailStep
     ids = [await seed_prospect(state, email=f"p{n}@acme.com", status="queued") for n in range(6)]
     warm_start = (date.today() - timedelta(days=14)).isoformat()
-    config = SimpleNamespace(channels=SimpleNamespace(email=EmailChannelConfig(
-        provider="instantly", require_approval=False, max_daily_sends=50,
-        warmup=WarmupConfig(start_date=warm_start, min_days=14, start_sends=3))))
+    from sellbird.casl import EXAMPLE_POSTAL_ADDRESS
+    from sellbird.config import ComplianceConfig
+    config = SimpleNamespace(
+        channels=SimpleNamespace(email=EmailChannelConfig(
+            provider="instantly", require_approval=False, max_daily_sends=50,
+            warmup=WarmupConfig(start_date=warm_start, min_days=14, start_sends=3))),
+        compliance=ComplianceConfig(postal_address=EXAMPLE_POSTAL_ADDRESS))
     sender = Sender(None, state, config, EnvConfig())
     sender.instantly = AsyncMock()
     sender.instantly.set_campaign_emails.return_value = {}

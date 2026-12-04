@@ -10,7 +10,9 @@ What an import never does: email anyone (people land in People with the
 source "import" and wait for a campaign), import someone who opted out or
 bounced (the never-email list wins), or record consent to calls or texts. A
 column saying someone agreed to texts is ignored: a yes is recorded one
-person at a time, with how they agreed (sellbird.consent).
+person at a time, with how they agreed (sellbird.consent). A ``source_url``
+column is the page that published the address. Without it, the person is
+not cold-emailed.
 """
 
 from __future__ import annotations
@@ -18,7 +20,9 @@ from __future__ import annotations
 import csv
 import io
 import re
+from datetime import datetime, timezone
 
+from sellbird.casl import publication_record
 from sellbird.models.prospect import Prospect
 
 MAX_ROWS = 20_000
@@ -34,6 +38,7 @@ _COLUMNS = {
     "company": ("company", "companyname", "organization", "organisation", "account", "business"),
     "phone": ("phone", "phonenumber", "mobile", "cell", "telephone"),
     "linkedin_url": ("linkedin", "linkedinurl", "linkedinprofile"),
+    "source_url": ("sourceurl", "publishedurl", "emailurl"),
 }
 
 
@@ -79,7 +84,8 @@ def read_rows(text: str) -> tuple[list[dict], list[str]]:
             first, _, last = get("name").partition(" ")
         people.append({"email": email, "first_name": first, "last_name": last.strip(),
                        "title": get("title"), "company": get("company"),
-                       "phone": get("phone")[:40], "linkedin_url": get("linkedin_url")})
+                       "phone": get("phone")[:40], "linkedin_url": get("linkedin_url"),
+                       "source_url": get("source_url")})
     return people, problems
 
 
@@ -107,11 +113,17 @@ async def import_people(state, people: list[dict], *, check=None, dry_run: bool 
         if dry_run:
             counts["added"] += 1
             continue
+        found_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+        published = publication_record(
+            email=email, url=person.get("source_url") or "", found_at=found_at,
+            published_exact=bool(person.get("source_url")), refused=False,
+            title=person["title"] or person["company"],
+        )
         prospect = Prospect(
             first_name=person["first_name"], last_name=person["last_name"], email=email,
             email_status=status, email_verified=status == "verified", phone=person["phone"],
             linkedin_url=person["linkedin_url"], title=person["title"], company=person["company"],
-            source="import")
+            source="import", source_url=published["email_found_url"], **published)
         prospect_id = await state.add_prospect(prospect)
         await state.set_lead_source(prospect_id, "import")
         counts["added"] += 1

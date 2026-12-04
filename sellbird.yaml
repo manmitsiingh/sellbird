@@ -121,12 +121,13 @@ usage:
 # only when it can't tell the country from the address, company records or the
 # company's website.
 compliance:
-  # Added under every cold email (never replies). US law (CAN-SPAM) requires a
-  # postal address you receive mail at: a street address, PO box or virtual
-  # mailbox. Until it's set, cold email still sends, with a warning.
+  # Added under every cold email (never replies). US law (CAN-SPAM) and
+  # Canada's CASL require a postal address you receive mail at and a way to
+  # unsubscribe. Cold email is held until both are set. Example:
+  # "100 Example Street, Toronto, ON M5V 2T6"
   postal_address: ""
-  # Any wording works: Sellbird reads every reply for a request to stop.
-  opt_out_line: "Not interested? Just let me know and I won't email you again."
+  # Any wording that says the emails can stop. A reply of STOP is suppressed.
+  opt_out_line: "Reply STOP to unsubscribe and I won't email you again."
   # Never email these, cold or in reply: competitors, your existing customers,
   # anyone under a legal hold. An entry is an address or a domain, and a domain
   # covers its subdomains ("acme.example" also blocks "mail.acme.example", but

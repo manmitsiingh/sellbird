@@ -138,13 +138,13 @@ def make_scout(pages, verdict="verified"):
 
 @pytest.mark.asyncio
 async def test_finds_the_most_owner_like_on_domain_address():
-    assert await make_scout(PAGES)._find_inbox_address("acme.com") == "office@acme.com"
+    assert (await make_scout(PAGES)._find_inbox_address("acme.com"))[0] == "office@acme.com"
 
 
 @pytest.mark.asyncio
 async def test_no_usable_address_means_no_inbox():
     pages = {"https://acme.com": '<a href="mailto:careers@acme.com">x</a> noreply@acme.com'}
-    assert await make_scout(pages)._find_inbox_address("acme.com") == ""
+    assert (await make_scout(pages)._find_inbox_address("acme.com"))[0] == ""
 
 
 @pytest.mark.asyncio
@@ -162,7 +162,7 @@ async def test_inbox_prospect_carries_its_verification(monkeypatch):
 async def test_a_personal_address_is_not_a_company_inbox():
     # Jane may have been skipped on purpose as non-ICP; she isn't "the team".
     pages = {"https://acme.com": "Jane Doe, receptionist: jane.doe@acme.com"}
-    assert await make_scout(pages)._find_inbox_address("acme.com") == ""
+    assert (await make_scout(pages)._find_inbox_address("acme.com"))[0] == ""
 
 
 @pytest.mark.parametrize("html", [
@@ -173,7 +173,7 @@ async def test_a_personal_address_is_not_a_company_inbox():
 ])
 @pytest.mark.asyncio
 async def test_published_address_is_cleaned(html):
-    assert await make_scout({"https://acme.com": html})._find_inbox_address("acme.com") == "info@acme.com"
+    assert (await make_scout({"https://acme.com": html})._find_inbox_address("acme.com"))[0] == "info@acme.com"
 
 
 # ── fallback only when the company has nobody ──

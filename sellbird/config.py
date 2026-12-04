@@ -468,7 +468,7 @@ class PreclearedConfig(BaseModel):
         return self
 
 
-DEFAULT_OPT_OUT_LINE = "Not interested? Just let me know and I won't email you again."
+DEFAULT_OPT_OUT_LINE = "Reply STOP to unsubscribe and I won't email you again."
 # The default before any wording was allowed: emails already sent carry it, so a
 # reply quoting it is still recognised as our text.
 PREVIOUS_DEFAULT_OPT_OUT_LINE = 'Not interested? Reply "no thanks" and I won\'t email again.'
@@ -541,11 +541,12 @@ _HEBREW_CLICK_RE = re.compile(r"(?<!\w)ו?(?:לחצו|לחצי|לחץ\s+(?:כא�
 class ComplianceConfig(BaseModel):
     precleared: PreclearedConfig = PreclearedConfig()
     # Added under every cold (sequence) email at send time; never to replies.
-    # CAN-SPAM requires a postal address you receive mail at (a street
-    # address, PO box or virtual mailbox) and a working way to opt out.
+    # CAN-SPAM and Canada's CASL require a postal address you receive mail at
+    # (a street address, PO box or virtual mailbox) and a working way to opt
+    # out. Cold email is held until both are set. A reply of STOP is suppressed.
     postal_address: str = ""
-    # Any wording that tells people they can opt out by replying. "" leaves it
-    # off (and sellbird warns).
+    # Any wording that tells people they can opt out by replying. "" holds
+    # cold email rather than sending it without a way out.
     opt_out_line: str = DEFAULT_OPT_OUT_LINE
     # Companies this operator will never email: competitors, existing
     # customers, anyone under a legal hold, a partner you agreed not to
@@ -627,8 +628,8 @@ def compliance_footer_lines(config) -> list[str]:
 
 
 def compliance_notice(config) -> str:
-    """A plain-language warning when cold email goes out without a postal
-    address, or "". Sending isn't held for it: this is the nudge."""
+    """Why cold email is held, or "". CAN-SPAM and CASL both want a postal
+    address and a way to opt out on every cold email."""
     email = getattr(getattr(config, "channels", None), "email", None)
     if not getattr(email, "enabled", False):
         return ""
@@ -642,8 +643,9 @@ def compliance_notice(config) -> str:
     if not missing:
         return ""
     return (
-        "Cold emails will go out without " + " or ".join(missing) + ". US law "
-        "(CAN-SPAM) requires both in every cold email. Set them in sellbird.yaml "
+        "Cold email is held until you set " + " and ".join(missing) + ". "
+        "US law (CAN-SPAM) and Canada's anti-spam law (CASL) require both "
+        "in every cold email. Set them in sellbird.yaml "
         "(or sellbird.local.yaml if you trained Sellbird)."
     )
 

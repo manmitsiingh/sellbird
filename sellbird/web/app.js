@@ -98,6 +98,7 @@ const STATUS = {
   bounced:        ['Bounced', 'bad'],
   write_failed:   ["Couldn't write", 'bad'],
   no_tip:         ['Nothing to write about yet', 'idle'],
+  no_consent:     ['No published address', 'bad'],
   queued:         ['Queued', 'active'],
   opted_out:      ['Opted out', 'bad'],
   // campaigns
@@ -2091,13 +2092,18 @@ async function loadOutbox() {
     : '');
   // Only once there is mail to warn about: a fresh install sends nothing.
   const anyMail = pending.length || (data.approved || []).length || (data.sent || []).length;
-  if (data.compliance_notice && anyMail) {
+  if (data.compliance_notice) {
     banner.innerHTML +=
-      '<div class="banner wait">' + icon('alert') + '<div><b>Add your postal address</b>' +
-        '<p>' + escHtml('Cold emails are going out without ' + [/postal_address/.test(data.compliance_notice) ? 'a postal address' : '',
-          /opt_out_line/.test(data.compliance_notice) ? 'a way to opt out' : ''].filter(Boolean).join(' or ') +
-          '. US law (CAN-SPAM) asks for both in every cold email.') + '</p>' +
+      '<div class="banner wait">' + icon('alert') + '<div><b>Cold email is held</b>' +
+        '<p>' + escHtml(data.compliance_notice) + '</p>' +
         '<div class="banner-acts">' + fixBtn('Add your address', 'company', 'co-c-address', 'btn-primary') + '</div></div></div>';
+  }
+  if (data.no_consent) {
+    banner.innerHTML +=
+      '<div class="banner wait">' + icon('alert') + '<div><b>' + data.no_consent +
+        (data.no_consent === 1 ? ' person was not emailed' : ' people were not emailed') + '</b>' +
+        '<p>Their address was not published on a business page, or the page and time were not recorded. ' +
+        'Canada\'s anti-spam law needs that before a cold email can go out.</p></div></div>';
   }
 
   outboxLog();
@@ -2299,6 +2305,11 @@ function heldReason(item) {
   return why.charAt(0).toUpperCase() + why.slice(1);
 }
 
+function caslReason(item) {
+  const e = String((item && item.error) || '');
+  return e.startsWith('CASL:') ? e.slice(5).trim() : '';
+}
+
 // The Outbox as the mockup draws it: a list of drafts, each opening in place
 // with the reason the person was picked, then Approve, Ask your agent, Skip.
 function draftWhy(it) {
@@ -2315,6 +2326,10 @@ function renderDraft(it) {
   const parts = String(name).split(/[\s@.]+/);
   const open = _desk.open === it.id;
   const held = heldReason(it);
+  const casl = caslReason(it);
+  const published = c.consent_basis === 'conspicuous_publication' && c.email_found_url
+    ? 'Address published at ' + c.email_found_url + (c.email_found_at ? ' (' + c.email_found_at + ')' : '') + '.'
+    : '';
   const editing = _desk.editing === it.id;
   const why = draftWhy(it);
   const first = String(c.contact || '').split(' ')[0] || 'this person';
@@ -2349,8 +2364,12 @@ function renderDraft(it) {
       '<div class="agentnote">' + SPARK_SVG + '<div><b>Why ' + escHtml(first) + ':</b> ' +
         (why.text ? escHtml(why.text) : 'no reason was recorded for this one, so check their site before you approve.') +
         (why.role ? ' ' + escHtml(why.role) + '.' : '') + '</div></div>' +
+      (casl ? '<div class="banner wait">' + icon('alert') + '<div><b>This email can\'t go out yet</b>' +
+        '<p>' + escHtml(casl) + '</p></div></div>' : '') +
       (held ? '<div class="banner wait">' + icon('alert') + '<div><b>Sellbird held this instead of sending it</b>' +
         '<p>' + escHtml(held) + '. Read it first: text from a website or an email can try to steer what Sellbird writes.</p></div></div>' : '') +
+      (it.kind !== 'reply' && (published || c.consent_note) ? '<p class="s">' +
+        escHtml(published || c.consent_note) + '</p>' : '') +
       '<p class="draft-to">To ' + escHtml(it.to_email) + ' · sends ' + escHtml(formatDate(it.send_at)) + '</p>' +
       draft + (added ? '<div class="desk-footer" title="Added when it sends">' + escHtml(added) + '</div>' : '') +
       '<div class="draft-acts">' + acts + '</div>' +
@@ -2375,10 +2394,12 @@ function paintDesk() {
   if (el && _desk.items.length) el.innerHTML = renderDesk(_desk.items);
 }
 
-// How many Approve all would approve: every one waiting, less those Sellbird held.
+// How many Approve all would approve: every one waiting, less those Sellbird
+// held for a look and less those blocked by the anti-spam checks.
 function approvable() {
-  const shown = _desk.items.length - _desk.items.filter(p => heldReason(p)).length;
-  return Math.max(shown, (_desk.total || 0) - _desk.items.filter(p => heldReason(p)).length);
+  const blocked = _desk.items.filter(p => heldReason(p) || caslReason(p)).length;
+  const shown = _desk.items.length - blocked;
+  return Math.max(shown, (_desk.total || 0) - blocked);
 }
 
 // Open or close one draft in place. A second click mid-way reverses it:
@@ -5944,10 +5965,10 @@ async function loadCompany() {
     <div class="company-card-head"><h3 id="co-law-h">Booking and the law</h3>
       <span class="hint">Under every cold email, and in replies to interested people</span></div>
     <div class="form-group"><label class="form-label" for="co-c-address">Postal address <span class="hint">a street address, PO box or virtual mailbox you get mail at</span></label>
-      <input class="form-input" id="co-c-address" autocomplete="street-address" value="${ce((data.compliance || {}).postal_address || '')}" placeholder="100 Example Street, Springfield"></div>
+      <input class="form-input" id="co-c-address" autocomplete="street-address" value="${ce((data.compliance || {}).postal_address || '')}" placeholder="100 Example Street, Toronto, ON M5V 2T6"></div>
     <div class="form-group"><label class="form-label" for="co-c-optout">Opt-out line</label>
       <input class="form-input" id="co-c-optout" value="${ce((data.compliance || {}).opt_out_line || '')}"></div>
-    <p class="desc">US law (CAN-SPAM) asks for both in every cold email. Sellbird adds them under each one; never to replies.</p>
+    <p class="desc">US law (CAN-SPAM) and Canada's anti-spam law (CASL) require both on every cold email. Sellbird adds them when it sends, and holds the email until they are set. Replies don't get them. Example address: 100 Example Street, Toronto, ON M5V 2T6.</p>
     <div class="offer-actions"><button class="btn btn-primary btn-sm" onclick="saveCompanySection('compliance')">Save</button></div>
     <div class="form-group" style="margin-top:16px"><label class="form-label" for="co-o-booking">Booking link <span class="hint">offered to people who want to meet</span></label>
       <input class="form-input" id="co-o-booking" type="url" value="${ce(o.booking_url || '')}" placeholder="https://cal.example.com/you/15min"></div>

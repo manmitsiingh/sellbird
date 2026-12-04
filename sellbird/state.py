@@ -683,6 +683,13 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE usage_log ADD COLUMN grok_calls INTEGER DEFAULT 0;
     """,
+    # ── v25: where and when an email address was published (CASL) ──
+    """
+    ALTER TABLE prospects ADD COLUMN email_found_url TEXT DEFAULT '';
+    ALTER TABLE prospects ADD COLUMN email_found_at TEXT DEFAULT '';
+    ALTER TABLE prospects ADD COLUMN consent_basis TEXT DEFAULT '';
+    ALTER TABLE prospects ADD COLUMN consent_note TEXT DEFAULT '';
+    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.
@@ -950,8 +957,9 @@ class StateManager:
                     email_status, phone, phone_verified, linkedin_url, title,
                     seniority, department, source, source_url, status, score,
                     personalization_notes, company, industry, company_size,
-                    created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    created_at, updated_at, email_found_url, email_found_at,
+                    consent_basis, consent_note)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     prospect.id, prospect.company_id,
                     prospect.first_name, prospect.last_name,
@@ -966,6 +974,10 @@ class StateManager:
                     prospect.company, prospect.industry, prospect.company_size,
                     prospect.created_at.isoformat(),
                     prospect.updated_at.isoformat(),
+                    (prospect.email_found_url or "")[:500],
+                    (prospect.email_found_at or "")[:40],
+                    (prospect.consent_basis or "")[:80],
+                    (prospect.consent_note or "")[:300],
                 ),
             )
             if cursor.rowcount == 1:
@@ -994,6 +1006,27 @@ class StateManager:
                         if row:
                             prospect.id = row[0]
                             break
+            if (prospect.consent_basis or "").strip():
+                # A later visit that actually saw the address fills in a
+                # person who was stored without one, and puts them back in
+                # line if writing was skipped for that reason.
+                await db.execute(
+                    """UPDATE prospects SET
+                         email_found_url = CASE WHEN consent_basis = '' THEN ? ELSE email_found_url END,
+                         email_found_at = CASE WHEN consent_basis = '' THEN ? ELSE email_found_at END,
+                         consent_note = CASE WHEN consent_basis = '' THEN ? ELSE consent_note END,
+                         consent_basis = CASE WHEN consent_basis = '' THEN ? ELSE consent_basis END,
+                         status = CASE WHEN status = 'no_consent' AND consent_basis = '' THEN 'new' ELSE status END
+                       WHERE id = ? AND consent_basis = ''""",
+                    (
+                        (prospect.email_found_url or "")[:500],
+                        (prospect.email_found_at or "")[:40],
+                        (prospect.consent_note or "")[:300],
+                        (prospect.consent_basis or "")[:80],
+                        prospect.id,
+                    ),
+                )
+                await db.commit()
         return prospect.id
 
     async def get_prospect(self, prospect_id: str) -> Prospect | None:
@@ -2226,8 +2259,9 @@ class StateManager:
                 cursor = await db.execute(
                     "UPDATE outbox SET status = 'approved', approved_by = 'you', error = '', "
                     "updated_at = ? WHERE status = 'pending_review' "
+                    "AND COALESCE(error, '') NOT LIKE ? "
                     "AND COALESCE(error, '') NOT LIKE ?",
-                    (_utcnow().isoformat(), HELD_FOR_REVIEW + "%"),
+                    (_utcnow().isoformat(), HELD_FOR_REVIEW + "%", "CASL:%"),
                 )
             await db.commit()
             return cursor.rowcount

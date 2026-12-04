@@ -242,6 +242,10 @@ def cmd_status(args):
         if no_tip:
             print(f"  Nothing to write about: {no_tip} (writer.require_tip skipped them; "
                   "`sellbird retry-writes --no-tip` tries again once more is known)")
+        no_consent = (summary.get("prospects") or {}).get("no_consent", 0)
+        if no_consent:
+            print(f"  No published address: {no_consent} (cold email needs the page "
+                  "and time the address was published)")
         print(f"  Draft campaigns:      {summary['draft_campaigns']}")
         print(f"  Active campaigns:     {summary['active_campaigns']}")
         print(f"  Open conversations:   {summary['open_conversations']}")

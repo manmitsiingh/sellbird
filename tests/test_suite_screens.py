@@ -265,7 +265,8 @@ def test_reading_a_list_keeps_each_address_once_and_says_what_it_left_out():
     people, problems = importer.read_rows("﻿" + CSV)
     assert [p["email"] for p in people] == ["pat@example.com", "gone@example.net", "dead@example.org"]
     assert people[0] == {"email": "pat@example.com", "first_name": "Pat", "last_name": "Lee", "title": "Owner",
-                         "company": "Example Plumbing", "phone": "303-555-0100", "linkedin_url": ""}
+                         "company": "Example Plumbing", "phone": "303-555-0100", "linkedin_url": "",
+                         "source_url": ""}
     assert problems == ["Row 4: not an email address."]
     assert importer.read_rows("name,phone\nPat,1\n")[1][0].startswith("No email column")
     assert importer.read_rows("email,name\nkit@example.com,Kit Van Dyke\n")[0][0]["last_name"] == "Van Dyke"

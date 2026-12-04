@@ -49,10 +49,11 @@ async def _seed(db_path, status="pending_review", kind="sequence"):
         {"company_id": company_id, "signal_code": "TECH_STACK", "value_text": "Lovable, Stripe"},
         {"company_id": company_id, "signal_code": "RUNNING_GOOGLE_ADS", "value_num": 1},
     ])
+    from sellbird.casl import PUBLISHED_FIELDS
     prospect_id = await state.add_prospect(Prospect(
         email="team@brightline.example", email_status="risky", title="General inbox",
         source="scraped_mailto", company="Brightline Portals", company_id=company_id,
-        score=45, personalization_notes="Lovable-built client portal."))
+        score=45, personalization_notes="Lovable-built client portal.", **PUBLISHED_FIELDS))
     campaign_id = await state.add_campaign(Campaign(
         id="", name='site:lovable.app "client portal"-outreach', channel="email",
         sequence=[], prospect_ids=[prospect_id], status="active"))
@@ -213,9 +214,12 @@ def test_an_approved_edit_is_what_gets_sent(client):
         await make_sender(state, provider)._drain_due()
         return provider.sent
     sent = asyncio.run(send())
-    # The edit as saved, with the compliance footer the Sender adds underneath.
-    assert [(m["subject"], m["body"].split("\n\n" + LINE)[0]) for m in sent] == [
-        ("your portal", "Hello Brightline Portals team,\n\nSam")]
+    # The edit as saved, with the address and unsubscribe line added underneath.
+    from sellbird.casl import EXAMPLE_POSTAL_ADDRESS
+    assert len(sent) == 1
+    assert sent[0]["subject"] == "your portal"
+    assert sent[0]["body"] == (
+        "Hello Brightline Portals team,\n\nSam\n\n" + EXAMPLE_POSTAL_ADDRESS + "\n" + LINE)
 
 
 def test_a_closed_role_shows_as_not_hiring_to_the_reviewer(client):

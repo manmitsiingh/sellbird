@@ -7,6 +7,14 @@ minor versions can still change behaviour.
 
 ## [Unreleased]
 
+- **Cold email needs a mailing address, an unsubscribe line, and a published
+  address.** Every cold email, whichever model wrote it, is held until
+  `compliance.postal_address` and `compliance.opt_out_line` are on it. A
+  reply of STOP is suppressed. Sellbird records the page and time an address
+  was published and does not cold-email a guessed address, an import with no
+  page, or a personal mailbox that was never on a business page. See
+  docs/deliverability.md.
+
 - **Opt-in Grok brain (xAI API).** Set `brain.provider: grok` and `XAI_API_KEY`
   to think with Grok instead of a Claude or ChatGPT subscription. Calls are
   text only (no tools), conversations are not stored on xAI, and a blank

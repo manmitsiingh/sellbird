@@ -2718,7 +2718,8 @@ async def _with_context(items: list[dict]) -> list[dict]:
 
     people = {r["id"]: r for r in (await query_db(
         "SELECT p.id, p.first_name, p.last_name, p.title, p.source, p.email_status, "
-        "p.score, p.personalization_notes, p.company_id, c.name AS company_name, "
+        "p.score, p.personalization_notes, p.company_id, p.consent_basis, "
+        "p.email_found_url, p.email_found_at, p.consent_note, c.name AS company_name, "
         "c.domain, c.website, c.description, c.industry AS found_by "
         "FROM prospects p LEFT JOIN companies c ON c.id = p.company_id "
         f"WHERE p.id IN ({_in(pids)})", tuple(pids)) if pids else [])}
@@ -2773,6 +2774,10 @@ async def _with_context(items: list[dict]) -> list[dict]:
             "contact_title": p.get("title", ""),
             "contact_source": p.get("source", ""),
             "email_status": p.get("email_status", ""),
+            "consent_basis": p.get("consent_basis", ""),
+            "email_found_url": p.get("email_found_url", ""),
+            "email_found_at": p.get("email_found_at", ""),
+            "consent_note": p.get("consent_note", ""),
             "score": p.get("score"),
             "notes": p.get("personalization_notes", ""),
             "signals": signals.get(p.get("company_id"), {}),
@@ -2797,6 +2802,8 @@ async def get_outbox_api():
             # The list stops at 100; the count is every one waiting.
             "pending_total": int((await query_db(
                 "SELECT COUNT(*) AS n FROM outbox WHERE status = 'pending_review'"))[0]["n"]),
+            "no_consent": int((await query_db(
+                "SELECT COUNT(*) AS n FROM prospects WHERE status = 'no_consent'"))[0]["n"]),
             # Mail going out right now leads the list.
             "approved": (await state.get_outbox(status="sending", limit=10)
                          + await state.get_outbox(status="approved", limit=50)),

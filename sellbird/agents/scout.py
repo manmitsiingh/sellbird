@@ -37,6 +37,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from sellbird.brain import Brain
+from sellbird.casl import publication_record, solicitation_refused
 from sellbird.collectors import people as people_mod
 from sellbird.collectors.discover import site_name_from_html
 from sellbird.collectors.profile import _reads_like_title, fold_accents, looks_like_challenge
@@ -54,6 +55,10 @@ from sellbird.state import StateManager
 from sellbird.untrusted import UNTRUSTED_RULE, fence
 
 logger = logging.getLogger("sellbird.scout")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
 
 # Max queries per cycle to avoid rate limits
 MAX_QUERIES_PER_CYCLE = 3
@@ -1543,15 +1548,22 @@ Respond ONLY with the JSON array."""
             found = self._people_from_cards(site["pages"])
 
         addresses: list[str] = []
-        for _, html in site["pages"]:
+        pages: dict[str, dict] = {}
+        for url, html in site["pages"]:
+            refused = solicitation_refused(html)
             for addr in people_mod.emails_on_page(html):
+                addr = addr.strip().lower()
                 if addr not in addresses:
                     addresses.append(addr)
+                slot = pages.setdefault(addr, {"url": url, "refused": False})
+                slot["refused"] = slot["refused"] or refused
         site["addresses"] = addresses
-        await self._learn_email_evidence(domain, addresses, found)
+        site["address_pages"] = pages
+        await self._learn_email_evidence(domain, addresses, found, pages)
         return found
 
-    async def _learn_email_evidence(self, domain: str, addresses: list[str], found: list[dict]):
+    async def _learn_email_evidence(self, domain: str, addresses: list[str], found: list[dict],
+                                    pages: dict | None = None):
         """Published addresses → the domain's pattern (and the exact address of
         anyone named on the site), plus the default to guess with when there
         is no evidence at all."""
@@ -1561,6 +1573,7 @@ Respond ONLY with the JSON array."""
         self.__dict__.setdefault("_site_evidence", {})[key] = {
             "known": known,
             "people": named,
+            "pages": pages or {},
             "default": SMALL_BUSINESS_PATTERN if await self._known_small(key) else DEFAULT_PATTERN,
         }
         if pattern:
@@ -1693,6 +1706,7 @@ Respond ONLY with the JSON array."""
                 source_url=member.get("evidence_url") or f"https://{domain}",
                 personalization_notes=signal_note,
             )
+            self._stamp_publication(prospect, email, domain)
 
             if not prospect.is_valid():
                 continue
@@ -1765,7 +1779,7 @@ Respond ONLY with the JSON array."""
         Only an address printed on the company's own site is used, never a
         guessed one, and it is verified like any other before sending.
         """
-        email = await self._find_inbox_address(domain)
+        email, found_url, refused = await self._find_inbox_address(domain)
         if not email:
             return None
         try:
@@ -1782,8 +1796,12 @@ Respond ONLY with the JSON array."""
             title="General inbox",
             industry=industry,
             source=COMPANY_INBOX_SOURCE,
-            source_url=f"https://{domain}",
+            source_url=found_url or f"https://{domain}",
             personalization_notes=signal_note,
+            **publication_record(
+                email=email, url=found_url, found_at=_utc_now(),
+                published_exact=True, refused=refused, title="General inbox",
+            ),
         )
         if not prospect.is_valid() or await self._is_duplicate_prospect(prospect):
             return None
@@ -1791,7 +1809,19 @@ Respond ONLY with the JSON array."""
         logger.info(f"Scout: No named owner at {domain}; using its published inbox {email} [{status}]")
         return prospect
 
-    async def _find_inbox_address(self, domain: str) -> str:
+    def _stamp_publication(self, prospect: Prospect, email: str, domain: str) -> None:
+        """Record CASL publication when this exact address was on the site."""
+        evidence = getattr(self, "_site_evidence", {}).get(self._host(domain), {})
+        known = {addr for addr, _, _ in (evidence.get("known") or [])}
+        page = (evidence.get("pages") or {}).get((email or "").strip().lower(), {})
+        for key, value in publication_record(
+            email=email, url=page.get("url", ""), found_at=_utc_now(),
+            published_exact=bool(email) and email.strip().lower() in known and bool(page.get("url")),
+            refused=bool(page.get("refused")), title=prospect.title,
+        ).items():
+            setattr(prospect, key, value)
+
+    async def _find_inbox_address(self, domain: str) -> tuple[str, str, bool]:
         """Best general address published on the company's own pages.
 
         Reads the same pages as the people pass (plus /contact if it wasn't
@@ -1801,7 +1831,7 @@ Respond ONLY with the JSON array."""
         """
         site = await self._read_site(domain)
         if not site["base"]:
-            return ""
+            return "", "", False
         domain = self._host(domain)
         pages = list(site["pages"])
         if not any("contact" in url.lower() for url, _ in pages[1:]):
@@ -1812,22 +1842,27 @@ Respond ONLY with the JSON array."""
                 site["tried"].add(people_mod._norm_url(url))
                 resp = await self._site_fetch(site, url)
                 if resp is not None:
-                    pages.append((url, getattr(resp, "text", "") or ""))
+                    pages.append((str(getattr(resp, "url", "") or url),
+                                  getattr(resp, "text", "") or ""))
 
         candidates = []
-        for _, text in pages:
+        seen = set()
+        for url, text in pages:
+            refused = solicitation_refused(text)
             for addr in people_mod.emails_on_page(text):
+                addr = addr.strip().lower()
                 local, _, adomain = addr.partition("@")
-                if local not in INBOX_PREFERRED or addr in candidates:
+                if local not in INBOX_PREFERRED or addr in seen:
                     continue
                 adomain = adomain.removeprefix("www.")
                 if adomain != domain and not adomain.endswith("." + domain) \
                         and not await self._is_own_domain(adomain, site):
                     continue
-                candidates.append(addr)
+                seen.add(addr)
+                candidates.append((addr, url, refused))
         if not candidates:
-            return ""
-        return min(candidates, key=lambda a: INBOX_PREFERRED.index(a.partition("@")[0]))
+            return "", "", False
+        return min(candidates, key=lambda item: INBOX_PREFERRED.index(item[0].partition("@")[0]))
 
     async def _is_own_domain(self, other: str, site: dict) -> bool:
         """Is ``other`` the business's own second domain? True when its

@@ -79,10 +79,11 @@ def pin_now(monkeypatch, at: datetime):
 async def seed_at(state, location: str, email: str, status="queued") -> str:
     domain = email.split("@")[1]
     company_id = await state.add_company(Company(name=domain, domain=domain, location=location))
+    from sellbird.casl import PUBLISHED_FIELDS
     return await state.add_prospect(Prospect(
         company_id=company_id, first_name="Jane", last_name="Doe", title="VP",
         company=domain, email=email, email_status="verified", email_verified=True,
-        status=status))
+        status=status, **PUBLISHED_FIELDS))
 
 
 async def approved(state, pid, to, kind="sequence", step=1, campaign="c1"):
@@ -596,8 +597,10 @@ async def test_precleared_country_wins_over_the_configured_prospect_country(stat
     calls = []
     provider = FakeProvider()
     sender = window_sender(state, provider, monkeypatch, operator_zone="Asia/Tokyo")
+    from sellbird.casl import EXAMPLE_POSTAL_ADDRESS
     monkeypatch.setattr(sender.config, "compliance", ComplianceConfig(
-        precleared={"prospect_country": "GB"}), raising=False)
+        postal_address=EXAMPLE_POSTAL_ADDRESS, precleared={"prospect_country": "GB"}),
+        raising=False)
     ok_de = {**OK_GB, "facts": {"recipient_country": "DE"}}
     sender.precleared = PreclearedClient(sender_country="GB", transport=precleared_mock(calls, ok_de))
 
@@ -832,8 +835,10 @@ def _patch_heartbeat_real_sender(monkeypatch, cfg, state, calls, stop, provider)
 
 
 def _quiet_cfg(**email):
+    from sellbird.casl import EXAMPLE_POSTAL_ADDRESS
     return SellbirdConfig(**BASE, channels={"email": {
-        "provider": "gmail", "require_approval": False, "send_window": {}, **email}})
+        "provider": "gmail", "require_approval": False, "send_window": {}, **email}},
+        compliance={"postal_address": EXAMPLE_POSTAL_ADDRESS})
 
 
 @pytest.mark.asyncio

@@ -82,7 +82,10 @@ async def add_inbox(store, address, **extra):
 
 def sender_for(state, main, *, approval=False):
     from sellbird.agents.sender import Sender
+    from sellbird.casl import EXAMPLE_POSTAL_ADDRESS
+    from sellbird.config import ComplianceConfig
     cfg = Cfg()
+    cfg.compliance = ComplianceConfig(postal_address=EXAMPLE_POSTAL_ADDRESS)
     cfg.channels.email.require_approval = approval
     s = Sender(brain=None, state=state, config=cfg, env=Env())
     s.provider = main
